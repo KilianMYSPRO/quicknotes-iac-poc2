@@ -1,15 +1,3 @@
-# =====================================================================
-#  TP3 : infrastructure QuickNotes, sans compte cloud (provider Docker)
-#  FOURNI : versions.tf, variables.tf, envs/, templates/, modules/server (complet)
-#  A ECRIRE : les TODO ci-dessous, puis activer outputs.tf et inventory.tf
-#  Les noms de ressources sont IMPOSES : terraform test les verifie.
-#  Le meme projet sur Azure est dans ../terraform (a comparer, partie 4).
-#  Correspondance cloud -> local :
-#    VNet + subnet -> docker_network     compte de stockage -> docker_volume
-#    VM -> module server (conteneur Ubuntu systemd + SSH)
-#    IP publique de web1 -> port 80 publie sur la VM (web_port)
-# =====================================================================
-
 locals {
   name = "${var.prefix}-${var.environment}" # ex. qn-dev
   labels = {
@@ -20,27 +8,65 @@ locals {
 }
 
 # Image des "serveurs" : celle du lab du jour 1, deja construite sur la VM.
-# "data" = Terraform LIT une ressource existante sans la gerer.
+# "data" = Terraform LIT une ressource existante sans la gerer (ni creation, ni destruction).
+# Si elle manque : cd ~/quicknotes-iac/lab && docker compose build
 data "docker_image" "server" {
   name = "lab-server:1"
 }
 
-# TODO 2.1 : resource "docker_volume" "sauvegardes"   name = "vol-${local.name}-sauvegardes"   (partie 2)
+# Equivalent du VNet + subnet Azure
+resource "docker_network" "main" {
+  name = "net-${local.name}"
 
-# TODO 2.2 : resource "docker_network" "main"   (partie 2)
-#   name = "net-${local.name}"
-#   bloc ipam_config { subnet = var.subnet, gateway = cidrhost(var.subnet, 1) }
-#   bloc lifecycle { precondition { ... } } : le garde-fou (indice dans le TP3)
-#     condition = contains(["default", var.environment], terraform.workspace)
-#   bloc dynamic "labels" sur local.labels (indice dans le TP3)
+  lifecycle {
+    # Garde-fou : test.tfvars applique dans le workspace dev DETRUIRAIT dev.
+    precondition {
+      condition     = contains(["default", var.environment], terraform.workspace)
+      error_message = "Workspace '${terraform.workspace}' different de environment='${var.environment}' : faites terraform workspace select ${var.environment}."
+    }
+  }
 
-# TODO 3.1 : module "web" { source = "./modules/server" ... }   (partie 3)
-#   name = "${local.name}-web1", hostname = "web1", role = "web"
-#   image_id       = data.docker_image.server.id
-#   network_name   = (nom du reseau ci-dessus)
-#   ssh_public_key = file(pathexpand(var.ssh_public_key_path))
-#   published_port = var.web_port
-#   labels         = local.labels
-#
-# TODO 3.2 : module "db" : MEMES arguments que web, sauf name "${local.name}-db1", hostname "db1", role "db",
-#   published_port = null, backup_volume = (nom du volume)
+  ipam_config {
+    subnet  = var.subnet
+    gateway = cidrhost(var.subnet, 1) # explicite, sinon Docker le calcule et Terraform voit une "derive"
+  }
+  dynamic "labels" {
+    for_each = local.labels
+    content {
+      label = labels.key
+      value = labels.value
+    }
+  }
+}
+
+# Equivalent du compte de stockage : volume pour les sauvegardes de la base
+resource "docker_volume" "sauvegardes" {
+  name = "vol-${local.name}-sauvegardes"
+}
+
+module "web" {
+  source = "./modules/server"
+
+  name           = "${local.name}-web1"
+  hostname       = "web1"
+  role           = "web"
+  image_id       = data.docker_image.server.id # dependance implicite
+  network_name   = docker_network.main.name
+  ssh_public_key = file(pathexpand(var.ssh_public_key_path))
+  published_port = var.web_port # seul serveur expose (equivalent de l'IP publique)
+  labels         = local.labels
+}
+
+module "db" {
+  source = "./modules/server"
+
+  name           = "${local.name}-db1"
+  hostname       = "db1"
+  role           = "db"
+  image_id       = data.docker_image.server.id
+  network_name   = docker_network.main.name
+  ssh_public_key = file(pathexpand(var.ssh_public_key_path))
+  published_port = null # pas expose
+  labels         = local.labels
+  backup_volume  = docker_volume.sauvegardes.name
+}
