@@ -1,6 +1,4 @@
-# Configuration NON sensible de QuickNotes (peut aller dans Git)
-# TODO 1 : completez la valeur de DB_HOST. L'application lit ces variables
-#          d'environnement (voir app/app.py).
+# Configuration NON sensible : lisible par tous, peut aller dans Git
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -8,7 +6,9 @@ metadata:
   namespace: quicknotes
 data:
   APP_ENV: k8s
-  DB_HOST: ""          # TODO : nom du Service de la base (voir db.yaml)
+  DB_HOST: db          # nom du Service de la base (DNS interne du cluster)
   DB_PORT: "5432"      # entre guillemets : une ConfigMap ne contient que des chaines
   DB_NAME: quicknotes
   DB_USER: quicknotes
+  # APP_VERSION n'est pas ici : c'est l'IMAGE qui porte sa version (ARG du Dockerfile).
+  # Sinon, la page afficherait 1.0.0 meme apres la mise a jour vers quicknotes:1.1.0.

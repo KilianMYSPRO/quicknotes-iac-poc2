@@ -171,7 +171,7 @@ jobs:
           #   Terraform  : #checkov:skip=CKV_AZURE_xx:raison
           #   Kubernetes : annotation checkov.io/skipN: CKV_K8S_xx=raison
           checkov -d . --framework terraform dockerfile kubernetes github_actions \
-            --skip-path lab --skip-path k8s --compact --quiet
+            --skip-path lab --compact --quiet
 
       - name: trivy (mauvaises configurations et dependances vulnerables)
         run: |
