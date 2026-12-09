@@ -1,6 +1,17 @@
-# Exceptions trivy JUSTIFIEES. Format : un ID par ligne, precede d'un commentaire
-# qui explique POURQUOI le finding est accepte (relu en revue de code).
+# Exceptions trivy JUSTIFIEES (relues en revue de code). Format : ID  # raison
 #
-# Exemple :
-# AZU-0047 : regle NSG HTTP ouverte a Internet. C'est un site web public, SSH reste limite.
-# AZU-0047
+# AZU-0047 (CRITICAL) : regle NSG "HTTP-depuis-Internet". Un site web public DOIT accepter
+#   le port 80 depuis Internet ; SSH, lui, reste limite a l'IP de l'ecole.
+AZU-0047
+# AZU-0012 (CRITICAL) : compte de stockage sans "default action = Deny". Necessite un
+#   point de terminaison prive ou une liste d'IP : hors budget Azure for Students.
+#   A traiter avant une vraie production (voir SECURITE.md, section 3).
+AZU-0012
+#
+# --- Kubernetes (TP6) : findings MEDIUM/LOW acceptes ---
+# KSV-01010 (MEDIUM) : faux positif, la regle croit que la cle DB_PORT de la ConfigMap est sensible.
+KSV-01010
+# KSV-0020 / KSV-0021 (LOW) : UID/GID 70 < 10000, imposes par l'image postgres:16-alpine
+#   (meme exception que CKV_K8S_40 dans k8s/db.yaml).
+KSV-0020
+KSV-0021

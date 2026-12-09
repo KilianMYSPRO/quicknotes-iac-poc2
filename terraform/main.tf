@@ -1,13 +1,3 @@
-# =====================================================================
-#  LA MEME INFRASTRUCTURE SUR AZURE (code de reference, complet)
-#  Au TP3, vous ecrivez terraform-local/ (Docker, sans compte cloud).
-#  Ce dossier montre le MEME projet sur un vrai cloud : comparez-les
-#  (questions du TP3). Il est verifie SANS compte Azure : terraform test
-#  (providers simules) et, au TP5, checkov, qui y trouve 14 problemes de
-#  conformite a corriger ou justifier.
-#  Avec un abonnement Azure : voir l'annexe du TP3 (facultatif).
-# =====================================================================
-
 locals {
   name = "quicknotes-${var.environment}"
   tags = {
