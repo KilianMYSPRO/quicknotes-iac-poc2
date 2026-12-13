@@ -1,0 +1,66 @@
+# =============================================================================
+#  BONUS TP5/TP6 : deploiement de test sur un cluster kind CREE DANS GitHub Actions
+#  (chapitre 6.4 : la conteneurisation integree au pipeline)
+#  build -> cluster ephemere -> deploiement -> test de fumee /health -> cluster detruit
+# =============================================================================
+name: K8s (deploiement de test)
+
+on:
+  pull_request:
+    paths: ["app/**", "k8s/**", ".github/workflows/k8s.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: k8s-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    name: Deployer sur kind et tester
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Construire l'image (meme tag que les manifestes)
+        run: docker build -t quicknotes:1.0.0 app/
+
+      # Cluster mono-noeud : suffit pour un test de fumee, demarre en ~30 s
+      - uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
+        with:
+          version: v0.29.0
+          node_image: kindest/node:v1.33.1
+          cluster_name: ci
+
+      - name: Charger les images dans le cluster (pas de registre necessaire)
+        run: |
+          docker pull -q postgres:16-alpine
+          kind load docker-image quicknotes:1.0.0 postgres:16-alpine --name ci
+
+      - name: Deployer
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl -n quicknotes create secret generic quicknotes-db \
+            --from-literal=DB_PASSWORD="$(openssl rand -hex 16)"
+          kubectl apply -k k8s/
+          kubectl -n quicknotes rollout status deploy/db --timeout=180s
+          kubectl -n quicknotes rollout status deploy/quicknotes --timeout=180s
+
+      - name: Test de fumee /health (via port-forward)
+        run: |
+          kubectl -n quicknotes port-forward svc/quicknotes 18080:80 >/dev/null 2>&1 &
+          for _ in $(seq 20); do
+            if curl -fsS http://localhost:18080/health; then echo; exit 0; fi
+            sleep 3
+          done
+          echo "::error::/health ne repond pas 200"; exit 1
+
+      - name: Diagnostic en cas d'echec
+        if: failure()
+        run: |
+          kubectl -n quicknotes get all,events
+          kubectl -n quicknotes describe pods
+          kubectl -n quicknotes logs -l app=quicknotes --tail=50 || true

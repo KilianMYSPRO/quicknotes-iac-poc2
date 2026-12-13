@@ -1,21 +1,21 @@
 # =============================================================================
-#  TP5 : pipeline CI de QuickNotes  (SQUELETTE : completez les TODO)
-#  3 jobs : 1. lint  ->  2. securite  ->  3. build (+ publication GHCR sur main)
-#  Verifier la syntaxe AVANT de pousser (a la racine du depot) :
-#    docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
+#  CI QuickNotes : chaque PR et chaque push sur main passent par 3 portes
+#    1. lint      : la syntaxe et le style (Ansible, Terraform, Dockerfile, YAML, k8s)
+#    2. securite  : secrets (gitleaks), conformite (checkov), vulnerabilites (trivy)
+#    3. build     : image Docker + scan ; publication sur GHCR UNIQUEMENT sur main
 # =============================================================================
 name: CI
 
-# TODO 1 : declencher le workflow
-#   - sur chaque pull_request
-#   - sur chaque push sur la branche main
-#   - a la main (workflow_dispatch)
 on:
-  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:          # bouton "Run workflow" dans l'onglet Actions
 
-# TODO 2 : moindre privilege. Par defaut, le jeton GITHUB_TOKEN doit seulement
-#          pouvoir LIRE le code (contents: read).
-# permissions:
+# Moindre privilege : le jeton GITHUB_TOKEN ne peut QUE lire le code.
+# Un job qui a besoin de plus le demande explicitement (voir "build").
+permissions:
+  contents: read
 
 # Un nouveau push sur la meme branche annule le run precedent (economie de minutes).
 # NB : une expression ${{ }} ici ferait ignorer CE fichier par checkov, sans erreur.
@@ -24,6 +24,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Versions des outils : figees ici, mises a jour par revue de code
   TERRAFORM_VERSION: "1.16.1"
   GITLEAKS_VERSION: "8.30.1"
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
@@ -41,7 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      # Les actions sont epinglees par SHA de commit (immuable) : voir la question 2 du TP5
+      # Actions tierces epinglees par SHA de commit (immuable) ; le tag est en commentaire.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -51,32 +52,35 @@ jobs:
       - name: Installer ansible-lint et yamllint
         run: pip install --quiet "ansible-lint==26.10.1" "yamllint==1.38.0"
 
-      # Fourni : ansible.cfg cherche .vault_pass, absent en CI (gitignore).
-      # On lui donne le secret GitHub ANSIBLE_VAULT_PASSWORD s'il existe, sinon un mot de passe factice.
       - name: ansible-lint (profil production)
         working-directory: ansible
         env:
+          # Secret GitHub (Settings > Secrets and variables > Actions). Absent sur un fork ou avec act.
           VAULT_PASS: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
         run: |
           ansible-galaxy collection install -r requirements.yml >/dev/null
+          # ansible.cfg pointe vers .vault_pass (gitignore, donc absent ici) : sans fichier,
+          # ansible-lint echoue. On fournit le vrai mot de passe s'il existe, sinon un factice
+          # (le lint n'a pas besoin de dechiffrer les valeurs).
           VP="$RUNNER_TEMP/vault_pass"
           printf '%s\n' "${VAULT_PASS:-mot-de-passe-factice-ci}" > "$VP"
           ANSIBLE_VAULT_PASSWORD_FILE="$VP" ansible-lint
           rm -f "$VP"
 
-      # Fourni : refuse un vault.yml commite EN CLAIR ; si le secret GitHub
-      # existe, verifie qu'il dechiffre bien chaque vault (sortie jetee).
       - name: Ansible Vault chiffre (et dechiffrable si le secret existe)
         working-directory: ansible
         env:
           VAULT_PASS: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
         run: |
+          # 1. Un vault.yml commite EN CLAIR = secret publie : toujours bloquant
+          #    (gitleaks ne reconnait pas un mot de passe "maison")
           for f in inventories/*/group_vars/all/vault.yml; do
             [ -f "$f" ] || continue
             if ! head -n1 "$f" | grep -q 'ANSIBLE_VAULT;1'; then
               echo "::error file=ansible/$f::vault.yml en clair"; exit 1
             fi
           done
+          # 2. Le secret GitHub ouvre-t-il bien les vaults ? (absent : fork, act)
           if [ -z "$VAULT_PASS" ]; then
             echo "::notice::secret ANSIBLE_VAULT_PASSWORD absent : verification sautee"
             exit 0
@@ -85,6 +89,7 @@ jobs:
           printf '%s\n' "$VAULT_PASS" > "$VP"
           for f in inventories/*/group_vars/all/vault.yml; do
             [ -f "$f" ] || continue
+            # Sortie jetee : le contenu dechiffre ne doit JAMAIS arriver dans le log
             ansible-vault view --vault-password-file "$VP" "$f" > /dev/null
             echo "OK : $f"
           done
@@ -98,14 +103,18 @@ jobs:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
 
-      # TODO 3 : verifier le code Terraform du jour 2, SANS compte Azure :
-      #   - terraform fmt -check -recursive        (le code est-il bien formate ?)
-      #   - pour chaque dossier terraform et terraform-local :
-      #       terraform -chdir=<dossier> init -backend=false -input=false
-      #       terraform -chdir=<dossier> validate
-      #       terraform -chdir=<dossier> test     (seulement si <dossier>/tests existe)
-      - name: Terraform fmt, validate et tests
-        run: echo "TODO 3"
+      - name: Terraform fmt, validate et tests (sans compte Azure)
+        run: |
+          terraform fmt -check -recursive -diff
+          for d in terraform terraform-local; do
+            [ -d "$d" ] || continue
+            echo "::group::$d"
+            terraform -chdir="$d" init -backend=false -input=false
+            terraform -chdir="$d" validate
+            # terraform test avec mock_provider : aucune ressource reelle creee
+            if [ -d "$d/tests" ]; then terraform -chdir="$d" test; fi
+            echo "::endgroup::"
+          done
 
       - name: Installer hadolint et kubeconform (binaires verifies par sha256)
         run: |
@@ -118,11 +127,9 @@ jobs:
           chmod +x hadolint kubeconform
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      # TODO 4 : analyser app/Dockerfile avec hadolint
-      - name: hadolint
-        run: echo "TODO 4"
+      - name: hadolint (bonnes pratiques Dockerfile)
+        run: hadolint app/Dockerfile
 
-      # (TP6) valide les manifestes Kubernetes s'il y en a
       - name: kubeconform (manifestes Kubernetes valides)
         if: hashFiles('k8s/**/*.yaml') != ''
         run: >-
@@ -135,9 +142,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      # TODO 5 : gitleaks doit analyser TOUT l'historique Git, pas seulement le dernier commit.
-      #          Par defaut, checkout ne recupere que le dernier commit. Quel parametre changer ?
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0      # TOUT l'historique : un secret supprime reste dans les anciens commits
 
       - name: Installer gitleaks et trivy (binaires verifies par sha256)
         run: |
@@ -150,35 +157,37 @@ jobs:
           tar xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      # TODO 6 : detecter les secrets dans l'historique
-      #          commande : gitleaks git . --redact --verbose --no-banner
-      - name: gitleaks
-        run: echo "TODO 6"
+      - name: gitleaks (secrets dans tout l'historique Git)
+        run: gitleaks git . --redact --verbose --no-banner
 
-      # TP6 : quand vos manifestes seront termines, retirez "--skip-path k8s"
-      #       (ici les squelettes k8s/ du TP6 donneraient 9 echecs normaux)
       - name: checkov (conformite Terraform, Dockerfile, Kubernetes, workflows)
         run: |
+          # venv sur le Python du runner (pas de setup-python : sous act, les jobs paralleles
+          # partagent le meme dossier d'outils et se marchent dessus)
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet "checkov==3.3.29"
           export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          # Les exceptions sont ecrites DANS le code, avec leur justification :
+          #   Terraform  : #checkov:skip=CKV_AZURE_xx:raison
+          #   Kubernetes : annotation checkov.io/skipN: CKV_K8S_xx=raison
           checkov -d . --framework terraform dockerfile kubernetes github_actions \
             --skip-path lab --skip-path k8s --compact --quiet
 
       - name: trivy (mauvaises configurations et dependances vulnerables)
         run: |
+          # Exceptions justifiees : fichier .trivyignore a la racine du depot
           trivy fs . --scanners misconfig,vuln,secret --severity CRITICAL \
             --skip-dirs lab --ignore-unfixed --exit-code 1 --quiet
 
   # ---------------------------------------------------------------------------
   build:
     name: 3. Build, scan et publication de l'image
-    # TODO 7 : ce job ne doit demarrer QUE si les jobs lint ET securite ont reussi
-    #          (mot-cle needs)
+    needs: [lint, securite]       # on ne construit que du code qui a passe les 2 portes
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # TODO 8 : ce job a besoin, EN PLUS de lire le code, d'ecrire dans GitHub Packages (GHCR)
-    # permissions:
+    permissions:
+      contents: read
+      packages: write             # necessaire UNIQUEMENT pour pousser sur GHCR
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -190,29 +199,29 @@ jobs:
           docker build app/ \
             --build-arg APP_VERSION="${GITHUB_SHA::7}" \
             --label org.opencontainers.image.source="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label org.opencontainers.image.revision="${GITHUB_SHA}" \
             -t "${IMAGE}:${GITHUB_SHA}" -t "${IMAGE}:latest"
 
-      # TODO 9 : faire ECHOUER le job si l'image contient une CVE CRITIQUE qui a un correctif.
-      #          Completez la derniere ligne avec les bonnes options de trivy image :
-      #          --severity ...  --ignore-unfixed  --exit-code ...
-      - name: trivy image
+      - name: trivy image (echec si une CVE CRITIQUE a un correctif disponible)
         run: |
           curl -fsSLO "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
           echo "${TRIVY_SHA256}  trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | sha256sum -c -
           tar xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy && rm -f trivy_*.tar.gz
+          # Rapport complet (pour information), puis le controle bloquant
           ./trivy image --quiet --severity HIGH,CRITICAL "${IMAGE}:${GITHUB_SHA}"
-          ./trivy image --quiet "${IMAGE}:${GITHUB_SHA}"
+          ./trivy image --quiet --severity CRITICAL --ignore-unfixed --exit-code 1 "${IMAGE}:${GITHUB_SHA}"
 
-      # TODO 10 : ces deux etapes ne doivent s'executer QUE sur un push sur main
-      #           (jamais sur une pull request). Ajoutez la meme condition "if:" aux deux.
       - name: Connexion a GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ secrets.GITHUB_TOKEN }}   # jeton ephemere, aucun secret a creer
 
-      - name: docker push
+      - name: docker push (main uniquement)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           docker push "${IMAGE}:${GITHUB_SHA}"
           docker push "${IMAGE}:latest"
+          echo "### Image publiee : \`${IMAGE}:${GITHUB_SHA}\`" >> "$GITHUB_STEP_SUMMARY"

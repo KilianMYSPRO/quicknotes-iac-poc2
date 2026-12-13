@@ -22,6 +22,5 @@ ansible/inventories/*/hosts-azure.yml
 ansible/inventories/*/hosts-local.yml
 
 # --- Jour 3 : Kubernetes ---
-# Un Secret Kubernetes n'est PAS chiffre (base64) : on le cree avec kubectl, jamais en fichier commite
 k8s/secret.yaml
 *.kubeconfig
