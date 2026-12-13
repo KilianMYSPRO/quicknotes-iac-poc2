@@ -1,5 +1,4 @@
 # PostgreSQL : volume persistant + Deployment (1 replica) + Service interne "db"
-# FOURNI COMPLET : lisez-le, il sert de MODELE pour app.yaml.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

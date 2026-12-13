@@ -8,7 +8,7 @@ resources:
   - configmap.yaml
   - db.yaml
   - app.yaml
-  # - networkpolicy.yaml   # TP6 "aller plus loin" : TODO 9, puis decommenter
+  - networkpolicy.yaml   # TP6 "aller plus loin"
 # Le Secret n'est PAS ici : il ne doit jamais etre commite (voir secret.exemple.yaml)
 labels:
   - pairs:
